@@ -1,0 +1,399 @@
+From d09ac07189cbf600c6039778757de0dded9e2350 Mon Sep 17 00:00:00 2001
+From: Andrei Bykov <andreiab9019@gmail.com>
+Date: Fri, 6 Nov 2026 13:57:11 -0300
+Subject: [PATCH] renderer: add opt-in compositor fade for live lock
+ backgrounds (#1077)
+
+---
+ CMakeLists.txt                    |   1 +
+ assets/example.conf               |   3 +
+ protocols/hyprland-surface-v1.xml | 126 ++++++++++++++++++++++++++++++
+ src/config/ConfigManager.cpp      |   1 +
+ src/core/LockSurface.cpp          |   3 +
+ src/core/LockSurface.hpp          |   8 +-
+ src/core/hyprlock.cpp             |  56 +++++++++----
+ src/core/hyprlock.hpp             |  21 +++--
+ src/renderer/Renderer.cpp         |   8 +-
+ 9 files changed, 198 insertions(+), 29 deletions(-)
+ create mode 100644 protocols/hyprland-surface-v1.xml
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 9ac1523a..8174dce1 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -151,6 +151,7 @@ make_directory(${CMAKE_SOURCE_DIR}/protocols) # we don't ship any custom ones so
+ protocolwayland()
+ 
+ protocolnew("protocols" "wlr-screencopy-unstable-v1" true)
++protocolnew("protocols" "hyprland-surface-v1" true)
+ protocolnew("staging/ext-session-lock" "ext-session-lock-v1" false)
+ protocolnew("stable/linux-dmabuf" "linux-dmabuf-v1" false)
+ protocolnew("staging/fractional-scale" "fractional-scale-v1" false)
+diff --git a/assets/example.conf b/assets/example.conf
+index 2cad488d..c2d9f8bc 100644
+--- a/assets/example.conf
++++ b/assets/example.conf
+@@ -13,6 +13,9 @@ $font = Monospace
+ 
+ general {
+     hide_cursor = false
++    # Fade the whole surface, including compositor blur (Hyprland only).
++    # Uses the existing fadeIn/fadeOut animations; falls back if unsupported.
++    # compositor_fade = true
+ }
+ 
+ # uncomment to enable fingerprint authentication
+diff --git a/protocols/hyprland-surface-v1.xml b/protocols/hyprland-surface-v1.xml
+new file mode 100644
+index 00000000..c4b1424f
+--- /dev/null
++++ b/protocols/hyprland-surface-v1.xml
+@@ -0,0 +1,126 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<protocol name="hyprland_surface_v1">
++  <copyright>
++    Copyright © 2025 outfoxxed
++    All rights reserved.
++
++    Redistribution and use in source and binary forms, with or without
++    modification, are permitted provided that the following conditions are met:
++
++    1. Redistributions of source code must retain the above copyright notice, this
++       list of conditions and the following disclaimer.
++
++    2. Redistributions in binary form must reproduce the above copyright notice,
++       this list of conditions and the following disclaimer in the documentation
++       and/or other materials provided with the distribution.
++
++    3. Neither the name of the copyright holder nor the names of its
++       contributors may be used to endorse or promote products derived from
++       this software without specific prior written permission.
++
++    THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
++    AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
++    IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
++    DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
++    FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
++    DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
++    SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
++    CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
++    OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
++    OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
++  </copyright>
++
++  <description summary="hyprland-specific wl_surface extensions">
++    This protocol exposes hyprland-specific wl_surface properties.
++  </description>
++
++  <interface name="hyprland_surface_manager_v1" version="2">
++    <description summary="manager for hyprland surface objects">
++      This interface allows a client to create hyprland surface objects.
++    </description>
++
++    <request name="get_hyprland_surface">
++      <description summary="create a hyprland surface object">
++        Create a hyprland surface object for the given wayland surface.
++
++        If the wl_surface already has an associated hyprland_surface_v1 object,
++        even from a different manager, creation is a protocol error.
++      </description>
++
++      <arg name="id" type="new_id" interface="hyprland_surface_v1"/>
++      <arg name="surface" type="object" interface="wl_surface"/>
++    </request>
++
++    <request name="destroy" type="destructor">
++      <description summary="destroy the hyprland surface manager">
++        Destroy the surface manager.
++        This does not destroy existing surface objects.
++      </description>
++    </request>
++
++    <enum name="error">
++      <entry name="already_constructed" value="0" summary="wl_surface already has a hyprland surface object"/>
++    </enum>
++  </interface>
++
++  <interface name="hyprland_surface_v1" version="2">
++    <description summary="hyprland-specific wl_surface properties">
++      This interface allows access to hyprland-specific properties of a wl_surface.
++
++      Once the wl_surface has been destroyed, the hyprland surface object must be
++      destroyed as well. All other operations are a protocol error.
++    </description>
++
++    <request name="set_opacity">
++      <description summary="set the overall opacity of the surface">
++        Sets a multiplier for the overall opacity of the surface.
++        This multiplier applies to visual effects such as blur behind the surface
++        in addition to the surface's content.
++
++        The default value is 1.0.
++        Setting a value outside of the range 0.0 - 1.0 (inclusive) is a protocol error.
++        Does not take effect until wl_surface.commit is called.
++      </description>
++
++      <arg name="opacity" type="fixed"/>
++    </request>
++
++    <request name="destroy" type="destructor">
++      <description summary="destroy the hyprland surface interface">
++        Destroy the hyprland surface object, resetting properties provided
++        by this interface to their default values on the next wl_surface.commit.
++      </description>
++    </request>
++
++    <enum name="error">
++      <entry name="no_surface" value="0" summary="wl_surface was destroyed"/>
++      <entry name="out_of_range" value="1" summary="given opacity was not in the range 0.0 - 1.0 (inclusive)"/>
++    </enum>
++
++    <request name="set_visible_region" since="2">
++      <description summary="set the visible region of the surface">
++        This request sets the region of the surface that contains visible content.
++        Visible content refers to content that has an alpha value greater than zero.
++
++        The visible region is an optimization hint for the compositor that lets it
++        avoid drawing parts of the surface that are not visible. Setting a visible region
++        that does not contain all content in the surface may result in missing content
++        not being drawn.
++
++        The visible region is specified in buffer-local coordinates.
++
++        The compositor ignores the parts of the visible region that fall outside of the surface.
++        When all parts of the region fall outside of the buffer geometry, the compositor may
++        avoid rendering the surface entirely.
++
++        The initial value for the visible region is empty. Setting the
++        visible region has copy semantics, and the wl_region object can be destroyed immediately.
++        A NULL wl_region causes the visible region to be set to empty.
++
++        Does not take effect until wl_surface.commit is called.
++      </description>
++
++      <arg name="region" type="object" interface="wl_region" allow-null="true"/>
++    </request>
++  </interface>
++</protocol>
+diff --git a/src/config/ConfigManager.cpp b/src/config/ConfigManager.cpp
+index a7872f54..eafa8e10 100644
+--- a/src/config/ConfigManager.cpp
++++ b/src/config/ConfigManager.cpp
+@@ -244,6 +244,7 @@ void CConfigManager::init() {
+     m_config.addConfigValue("general:hide_cursor", Hyprlang::INT{0});
+     m_config.addConfigValue("general:ignore_empty_input", Hyprlang::INT{0});
+     m_config.addConfigValue("general:immediate_render", Hyprlang::INT{0});
++    m_config.addConfigValue("general:compositor_fade", Hyprlang::INT{0});
+     m_config.addConfigValue("general:fractional_scaling", Hyprlang::INT{2});
+     m_config.addConfigValue("general:screencopy_mode", Hyprlang::INT{0});
+     m_config.addConfigValue("general:fail_timeout", Hyprlang::INT{2000});
+diff --git a/src/core/LockSurface.cpp b/src/core/LockSurface.cpp
+index a2455756..3f21edaa 100644
+--- a/src/core/LockSurface.cpp
++++ b/src/core/LockSurface.cpp
+@@ -21,6 +21,9 @@ CSessionLockSurface::CSessionLockSurface(const SP<COutput>& pOutput) :
+     m_outputRef(pOutput), m_outputID(pOutput->m_ID), surface(makeShared<CCWlSurface>(g_pHyprlock->getCompositor()->sendCreateSurface())) {
+     RASSERT(surface, "Couldn't create wl_surface");
+ 
++    if (const auto manager = g_pHyprlock->getHyprlandSurfaceMgr())
++        hyprlandSurface = makeShared<CCHyprlandSurfaceV1>(manager->sendGetHyprlandSurface(surface->resource()));
++
+     static const auto FRACTIONALSCALING = g_pConfigManager->getValue<Hyprlang::INT>("general:fractional_scaling");
+     const auto        ENABLE_FSV1       = *FRACTIONALSCALING == 1 || /* auto enable */ (*FRACTIONALSCALING == 2);
+     const auto        PFRACTIONALMGR    = g_pHyprlock->getFractionalMgr();
+diff --git a/src/core/LockSurface.hpp b/src/core/LockSurface.hpp
+index fdbac6be..62ca646a 100644
+--- a/src/core/LockSurface.hpp
++++ b/src/core/LockSurface.hpp
+@@ -5,6 +5,7 @@
+ #include "ext-session-lock-v1.hpp"
+ #include "viewporter.hpp"
+ #include "fractional-scale-v1.hpp"
++#include "hyprland-surface-v1.hpp"
+ #include "../helpers/Math.hpp"
+ #include <wayland-egl.h>
+ #include <EGL/egl.h>
+@@ -39,9 +40,10 @@ class CSessionLockSurface {
+     Vector2D                      size;
+     Vector2D                      logicalSize;
+     float                         appliedScale;
+-    EGLSurface                    eglSurface = nullptr;
+-    SP<CCWpFractionalScaleV1>     fractional = nullptr;
+-    SP<CCWpViewport>              viewport   = nullptr;
++    EGLSurface                    eglSurface      = nullptr;
++    SP<CCWpFractionalScaleV1>     fractional      = nullptr;
++    SP<CCWpViewport>              viewport        = nullptr;
++    SP<CCHyprlandSurfaceV1>       hyprlandSurface = nullptr;
+ 
+     bool                          needsFrame = false;
+ 
+diff --git a/src/core/hyprlock.cpp b/src/core/hyprlock.cpp
+index 882b9f2b..27b53513 100644
+--- a/src/core/hyprlock.cpp
++++ b/src/core/hyprlock.cpp
+@@ -36,7 +36,7 @@ static void setMallocThreshold() {
+ #endif
+ }
+ 
+-static bool screencopyRequired() {
++static bool screencopyRequired(bool clientFade = true) {
+     static const auto ANIMATIONSENABLED = g_pConfigManager->getValue<Hyprlang::INT>("animations:enabled");
+     static const auto DISABLESC = g_pConfigManager->getValue<Hyprlang::INT>("general:disable_screencopy");
+ 
+@@ -50,7 +50,7 @@ static bool screencopyRequired() {
+         ((FADEINCFG->pValues && FADEINCFG->pValues->internalEnabled) || // fadeIn or fadeOut enabled
+          (FADEOUTCFG->pValues && FADEOUTCFG->pValues->internalEnabled));
+ 
+-    if (FADENEEDSSC)
++    if (clientFade && FADENEEDSSC)
+         return true;
+ 
+     const auto BGSCREENSHOT = std::ranges::any_of(g_pConfigManager->getWidgetConfigs(), [](const auto& w) { //
+@@ -287,19 +287,11 @@ void CHyprlock::run() {
+         Log::logger->log(Log::INFO, "  | got iface: {} v{}", IFACE, version);
+ 
+         if (IFACE == zwp_linux_dmabuf_v1_interface.name) {
+-            static const auto SCMODE = g_pConfigManager->getValue<Hyprlang::INT>("general:screencopy_mode");
+-            if (!m_screencopyRequired || *SCMODE == 1)
+-                return;
+-
+-            if (version < 4) {
+-                Log::logger->log(Log::ERR, "cannot use linux_dmabuf with ver < 4");
+-                return;
+-            }
+-
+-            dma.linuxDmabuf         = makeShared<CCZwpLinuxDmabufV1>((wl_proxy*)wl_registry_bind((wl_registry*)r->resource(), name, &zwp_linux_dmabuf_v1_interface, 4));
+-            dma.linuxDmabufFeedback = makeShared<CCZwpLinuxDmabufFeedbackV1>(dma.linuxDmabuf->sendGetDefaultFeedback());
+-
+-            addDmabufListener();
++            // Defer binding until all globals are known: compositor fade may
++            // eliminate the need for screencopy regardless of registry order.
++            m_sWaylandState.dmabufName    = name;
++            m_sWaylandState.dmabufVersion = version;
++            return;
+         } else if (IFACE == wl_seat_interface.name) {
+             if (g_pSeatManager->registered()) {
+                 Log::logger->log(Log::WARN, "Hyprlock does not support multi-seat configurations. Only binding to the first seat.");
+@@ -324,7 +316,13 @@ void CHyprlock::run() {
+                 makeShared<CCWpFractionalScaleManagerV1>((wl_proxy*)wl_registry_bind((wl_registry*)r->resource(), name, &wp_fractional_scale_manager_v1_interface, 1));
+         else if (IFACE == wp_viewporter_interface.name)
+             m_sWaylandState.viewporter = makeShared<CCWpViewporter>((wl_proxy*)wl_registry_bind((wl_registry*)r->resource(), name, &wp_viewporter_interface, 1));
+-        else if (IFACE == zwlr_screencopy_manager_v1_interface.name)
++        else if (IFACE == hyprland_surface_manager_v1_interface.name) {
++            static const auto COMPOSITORFADE = g_pConfigManager->getValue<Hyprlang::INT>("general:compositor_fade");
++            if (!*COMPOSITORFADE)
++                return;
++            m_sWaylandState.hyprlandSurface =
++                makeShared<CCHyprlandSurfaceManagerV1>((wl_proxy*)wl_registry_bind((wl_registry*)r->resource(), name, &hyprland_surface_manager_v1_interface, 1));
++        } else if (IFACE == zwlr_screencopy_manager_v1_interface.name)
+             m_sWaylandState.screencopy =
+                 makeShared<CCZwlrScreencopyManagerV1>((wl_proxy*)wl_registry_bind((wl_registry*)r->resource(), name, &zwlr_screencopy_manager_v1_interface, 3));
+         else if (IFACE == wl_shm_interface.name)
+@@ -353,7 +351,27 @@ void CHyprlock::run() {
+         exit(1);
+     }
+ 
+-    // Gather info about monitors
++    if (m_sWaylandState.hyprlandSurface) {
++        // Fade the live compositor scene instead of a captured desktop frame.
++        // An explicit background:path=screenshot still needs its image.
++        m_screencopyRequired = screencopyRequired(false);
++        Log::logger->log(Log::INFO, "Compositor fade enabled: surface content and live blur share one animation");
++    } else if (*g_pConfigManager->getValue<Hyprlang::INT>("general:compositor_fade"))
++        Log::logger->log(Log::WARN, "Compositor fade unavailable; using the standard client-side fade");
++
++    static const auto SCMODE = g_pConfigManager->getValue<Hyprlang::INT>("general:screencopy_mode");
++    if (m_screencopyRequired && *SCMODE != 1 && m_sWaylandState.dmabufVersion) {
++        if (m_sWaylandState.dmabufVersion < 4)
++            Log::logger->log(Log::ERR, "cannot use linux_dmabuf with ver < 4");
++        else {
++            dma.linuxDmabuf = makeShared<CCZwpLinuxDmabufV1>(
++                (wl_proxy*)wl_registry_bind((wl_registry*)m_sWaylandState.registry->resource(), m_sWaylandState.dmabufName, &zwp_linux_dmabuf_v1_interface, 4));
++            dma.linuxDmabufFeedback = makeShared<CCZwpLinuxDmabufFeedbackV1>(dma.linuxDmabuf->sendGetDefaultFeedback());
++            addDmabufListener();
++        }
++    }
++
++    // Gather monitor information and dmabuf feedback, if needed.
+     wl_display_roundtrip(m_sWaylandState.display);
+ 
+     g_pRenderer            = makeUnique<CRenderer>();
+@@ -877,6 +895,10 @@ SP<CCWpViewporter> CHyprlock::getViewporter() {
+     return m_sWaylandState.viewporter;
+ }
+ 
++SP<CCHyprlandSurfaceManagerV1> CHyprlock::getHyprlandSurfaceMgr() {
++    return m_sWaylandState.hyprlandSurface;
++}
++
+ size_t CHyprlock::getPasswordBufferLen() {
+     return m_sPasswordState.passBuffer.length();
+ }
+diff --git a/src/core/hyprlock.hpp b/src/core/hyprlock.hpp
+index 8a8687cd..cb61acdf 100644
+--- a/src/core/hyprlock.hpp
++++ b/src/core/hyprlock.hpp
+@@ -7,6 +7,7 @@
+ #include "wlr-screencopy-unstable-v1.hpp"
+ #include "linux-dmabuf-v1.hpp"
+ #include "viewporter.hpp"
++#include "hyprland-surface-v1.hpp"
+ #include "Output.hpp"
+ #include "Timer.hpp"
+ #include <vector>
+@@ -73,6 +74,7 @@ class CHyprlock {
+     wl_display*                      getDisplay();
+     SP<CCWpFractionalScaleManagerV1> getFractionalMgr();
+     SP<CCWpViewporter>               getViewporter();
++    SP<CCHyprlandSurfaceManagerV1>   getHyprlandSurfaceMgr();
+     SP<CCZwlrScreencopyManagerV1>    getScreencopy();
+     SP<CCWlShm>                      getShm();
+ 
+@@ -126,14 +128,17 @@ class CHyprlock {
+     std::atomic_bool m_bTerminate         = false;
+ 
+     struct {
+-        wl_display*                      display     = nullptr;
+-        SP<CCWlRegistry>                 registry    = nullptr;
+-        SP<CCExtSessionLockManagerV1>    sessionLock = nullptr;
+-        SP<CCWlCompositor>               compositor  = nullptr;
+-        SP<CCWpFractionalScaleManagerV1> fractional  = nullptr;
+-        SP<CCWpViewporter>               viewporter  = nullptr;
+-        SP<CCZwlrScreencopyManagerV1>    screencopy  = nullptr;
+-        SP<CCWlShm>                      shm         = nullptr;
++        wl_display*                      display         = nullptr;
++        SP<CCWlRegistry>                 registry        = nullptr;
++        SP<CCExtSessionLockManagerV1>    sessionLock     = nullptr;
++        SP<CCWlCompositor>               compositor      = nullptr;
++        SP<CCWpFractionalScaleManagerV1> fractional      = nullptr;
++        SP<CCWpViewporter>               viewporter      = nullptr;
++        SP<CCHyprlandSurfaceManagerV1>   hyprlandSurface = nullptr;
++        SP<CCZwlrScreencopyManagerV1>    screencopy      = nullptr;
++        SP<CCWlShm>                      shm             = nullptr;
++        uint32_t                         dmabufName      = 0;
++        uint32_t                         dmabufVersion   = 0;
+     } m_sWaylandState;
+ 
+     struct {
+diff --git a/src/renderer/Renderer.cpp b/src/renderer/Renderer.cpp
+index 44da8b79..6611c1b5 100644
+--- a/src/renderer/Renderer.cpp
++++ b/src/renderer/Renderer.cpp
+@@ -216,10 +216,16 @@ CRenderer::SRenderFeedback CRenderer::renderLock(const CSessionLockSurface& surf
+     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+ 
+     SRenderFeedback feedback;
++    // Surface-wide opacity also fades the compositor's backdrop blur. Render
++    // widgets at full global opacity to avoid applying the fade twice.
++    const float WIDGETOPACITY = surf.hyprlandSurface ? 1.F : opacity->value();
++    if (surf.hyprlandSurface)
++        surf.hyprlandSurface->sendSetOpacity(wl_fixed_from_double(std::clamp(opacity->value(), 0.F, 1.F)));
++
+     // render widgets
+     const auto WIDGETS = getOrCreateWidgetsFor(surf);
+     for (auto& w : WIDGETS) {
+-        feedback.needsFrame = w->draw({opacity->value()}) || feedback.needsFrame;
++        feedback.needsFrame = w->draw({WIDGETOPACITY}) || feedback.needsFrame;
+     }
+ 
+     glDisable(GL_BLEND);

@@ -1,0 +1,235 @@
+From ad15ab8b3036c3540b99c7cceecfc16c841a6470 Mon Sep 17 00:00:00 2001
+From: Vito <9210782+quiettide@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 01:07:31 +1000
+Subject: [PATCH] auth: don't abort pam conversation on fingerprint unlock
+ (#1106)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+* auth: don't abort pam conversation on fingerprint unlock
+
+Since #1003 the PAM conversation starts right away. When native
+fingerprint auth unlocks first, the pending conversation is aborted
+on terminate, pam_unix fails (pam_get_authtok maps any conv error to
+PAM_AUTHTOK_ERR), and pam_faillock records a failed attempt for every
+fingerprint unlock.
+
+- Defer pam_authenticate until the first submit when native
+  fingerprint is enabled, so a fingerprint unlock never leaves a live
+  PAM conversation to abort.
+- Terminate auth implementations in reverse order, so the fingerprint
+  reader is released before joining the PAM thread.
+- Skip the PAM failure delay while unlocking/terminating, so teardown
+  isn't held up for ~1-3s.
+- Retry Claim when the reader is still held by a previous instance
+  (AlreadyInUse), fixing loss of fingerprint auth on rapid relock.
+
+Fixes: #1074
+
+* fix: Honor prompt changes before reusing pre-submitted PAM input
+
+With native fingerprint enabled and a password→OTP PAM stack, failing the
+OTP leaves prompt set to the OTP challenge because resetConversation() does
+not clear it.
+The next deferred iteration therefore collects another OTP, but this branch
+ignores PROMPTCHANGED and sends that value directly to the new transaction's
+password prompt without waiting. Existing auth:pam:module and $PAMPROMPT
+configurations consequently generate incorrect password failures instead of
+allowing a normal retry.
+
+* Introduce tracking of OTP transactions via `FIRSTOTPTRANSACTION`,
+  `REUSEPRESUBMITTED`, `firstPrompt` and
+  `firstPromptSeen`
+* handle prompt/input pre submission state in `resetConversation()`
+
+* fix: use the required casting helpers in the new auth callbacks
+
+* fix: duplicate `waitForInput()` call causing password input to be required twice. oops...
+---
+ src/auth/Auth.cpp        |  4 ++--
+ src/auth/Fingerprint.cpp |  8 +++++--
+ src/auth/Fingerprint.hpp | 11 +++++-----
+ src/auth/Pam.cpp         | 47 ++++++++++++++++++++++++++++++++++++----
+ src/auth/Pam.hpp         | 19 +++++++++++-----
+ 5 files changed, 71 insertions(+), 18 deletions(-)
+
+diff --git a/src/auth/Auth.cpp b/src/auth/Auth.cpp
+index f7259652..bb386c62 100644
+--- a/src/auth/Auth.cpp
++++ b/src/auth/Auth.cpp
+@@ -62,8 +62,8 @@ size_t CAuth::getFailedAttempts() {
+ }
+ 
+ void CAuth::terminate() {
+-    for (const auto& i : m_vImpls) {
+-        i->terminate();
++    for (auto it = m_vImpls.rbegin(); it != m_vImpls.rend(); ++it) {
++        (*it)->terminate();
+     }
+ }
+ 
+diff --git a/src/auth/Fingerprint.cpp b/src/auth/Fingerprint.cpp
+index 9e26dad1..cc6cb3d2 100644
+--- a/src/auth/Fingerprint.cpp
++++ b/src/auth/Fingerprint.cpp
+@@ -238,9 +238,13 @@ void CFingerprint::handleVerifyStatus(const std::string& result, bool done) {
+ void CFingerprint::claimDevice() {
+     const auto currentUser = ""; // Empty string means use the caller's id.
+     m_sDBUSState.device->callMethodAsync("Claim").onInterface(DEVICE).withArguments(currentUser).uponReplyInvoke([this](std::optional<sdbus::Error> e) {
+-        if (e)
++        if (e) {
+             Log::logger->log(Log::WARN, "fprint: could not claim device, {}", e->what());
+-        else {
++
++            // A previous hyprlock instance might still hold the reader for a moment after unlocking.
++            if (e->getName() == "net.reactivated.Fprint.Error.AlreadyInUse" && m_sDBUSState.claimRetries++ < 10 && !g_pHyprlock->isFadingOutOrTerminating())
++                g_pHyprlock->addTimer(std::chrono::milliseconds(500), [](ASP<CTimer> self, void* data) { sc<CFingerprint*>(data)->claimDevice(); }, this);
++        } else {
+             Log::logger->log(Log::INFO, "fprint: claimed device");
+             startVerify();
+         }
+diff --git a/src/auth/Fingerprint.hpp b/src/auth/Fingerprint.hpp
+index e6fd94cd..66abf16e 100644
+--- a/src/auth/Fingerprint.hpp
++++ b/src/auth/Fingerprint.hpp
+@@ -26,11 +26,12 @@ class CFingerprint : public IAuthImplementation {
+     struct SDBUSState {
+         std::unique_ptr<sdbus::IProxy> device;
+ 
+-        bool                           abort     = false;
+-        bool                           done      = false;
+-        int                            retries   = 0;
+-        bool                           sleeping  = false;
+-        bool                           verifying = false;
++        bool                           abort        = false;
++        bool                           done         = false;
++        int                            retries      = 0;
++        int                            claimRetries = 0;
++        bool                           sleeping     = false;
++        bool                           verifying    = false;
+     } m_sDBUSState;
+ 
+     std::string m_sFingerprintReady;
+diff --git a/src/auth/Pam.cpp b/src/auth/Pam.cpp
+index 9cd16c92..92372687 100644
+--- a/src/auth/Pam.cpp
++++ b/src/auth/Pam.cpp
+@@ -14,6 +14,17 @@
+ #include <cstring>
+ #include <cstdlib>
+ #include <thread>
++#include <chrono>
++
++// Called by libpam instead of its own failure sleep.
++// Skip the sleep when tearing down, so that terminate(), and the release of
++// other auth methods (like the fingerprint reader), isn't held up by a failure delay.
++static void failDelay(int status, unsigned int usecDelay, void* appdata_ptr) {
++    const auto CONVERSATIONSTATE = sc<CPam::SPamConversationState*>(appdata_ptr);
++    if (status == PAM_SUCCESS || !CONVERSATIONSTATE || CONVERSATIONSTATE->terminateRequested || g_pHyprlock->isFadingOutOrTerminating())
++        return;
++    std::this_thread::sleep_for(std::chrono::microseconds(usecDelay));
++}
+ 
+ int conv(int num_msg, const struct pam_message** msg, struct pam_response** resp, void* appdata_ptr) {
+     const auto           CONVERSATIONSTATE = (CPam::SPamConversationState*)appdata_ptr;
+@@ -40,9 +51,20 @@ int conv(int num_msg, const struct pam_message** msg, struct pam_response** resp
+                 const auto PROMPTCHANGED = PROMPT != CONVERSATIONSTATE->prompt;
+                 Log::logger->log(Log::INFO, "PAMPROMPT: {}", PROMPT);
+ 
+-                // Some pam configurations ask for the password twice for whatever reason (Fedora su for example)
+-                // When the prompt is the same as the last one, I guess our answer can be the same.
+-                if (initialPrompt || PROMPTCHANGED) {
++                // Only reuse pre-submitted input for the prompt it was collected for
++                const bool FIRSTOTPTRANSACTION = !CONVERSATIONSTATE->firstPromptSeen;
++                const bool REUSEPRESUBMITTED =
++                    FIRSTOTPTRANSACTION && CONVERSATIONSTATE->inputPreSubmitted && (CONVERSATIONSTATE->firstPrompt.empty() || PROMPT == CONVERSATIONSTATE->preSubmittedPrompt);
++                if (FIRSTOTPTRANSACTION) {
++                    CONVERSATIONSTATE->firstPromptSeen = true;
++                    CONVERSATIONSTATE->firstPrompt     = PROMPT;
++                }
++                CONVERSATIONSTATE->inputPreSubmitted = false;
++
++                if (REUSEPRESUBMITTED) {
++                    CONVERSATIONSTATE->prompt = PROMPT;
++                    g_pHyprlock->enqueueForceUpdateTimers();
++                } else if (initialPrompt || PROMPTCHANGED) {
+                     CONVERSATIONSTATE->prompt = PROMPT;
+                     g_pHyprlock->enqueueForceUpdateTimers();
+ 
+@@ -88,6 +110,9 @@ CPam::CPam() {
+     m_username = getUsernameForCurrentUid();
+ 
+     m_sConversationState.waitForInput = [this]() { this->waitForInput(); };
++
++    static const auto ENABLEFINGERPRINT = g_pConfigManager->getValue<Hyprlang::INT>("auth:fingerprint:enabled");
++    m_sConversationState.deferStart     = *ENABLEFINGERPRINT;
+ }
+ 
+ CPam::~CPam() {
+@@ -99,7 +124,16 @@ void CPam::init() {
+         while (true) {
+             resetConversation();
+ 
+-            // For grace or SIGUSR1 unlocks
++            if (m_sConversationState.deferStart) {
++                // Show the prompt the next transaction will start with, not whatever the last one was (e.g. an OTP challenge).
++                m_sConversationState.prompt = m_sConversationState.firstPrompt.empty() ? "Password: " : m_sConversationState.firstPrompt;
++                g_pHyprlock->enqueueForceUpdateTimers();
++                waitForInput();
++                m_sConversationState.preSubmittedPrompt = m_sConversationState.prompt;
++                m_sConversationState.inputPreSubmitted  = true;
++            }
++
++            // For grace, SIGUSR1 or fingerprint unlocks
+             if (m_sConversationState.terminateRequested || g_pHyprlock->isFadingOutOrTerminating())
+                 return;
+ 
+@@ -136,6 +170,9 @@ bool CPam::auth() {
+         return false;
+     }
+ 
++    // static_cast doesnt work here, so have to use rc. i dunno why, but it works
++    pam_set_item(handle, PAM_FAIL_DELAY, rc<const void*>(&failDelay));
++
+     ret = pam_authenticate(handle, 0);
+     pam_end(handle, ret);
+     handle = nullptr;
+@@ -205,5 +242,7 @@ void CPam::resetConversation() {
+     m_sConversationState.waitingForPamAuth = false;
+     m_sConversationState.inputRequested    = false;
+     m_sConversationState.failTextFromPam   = false;
++    m_sConversationState.inputPreSubmitted = false;
++    m_sConversationState.firstPromptSeen   = false;
+     m_bBlockInput                          = false;
+ }
+diff --git a/src/auth/Pam.hpp b/src/auth/Pam.hpp
+index 013031ca..4a24c44e 100644
+--- a/src/auth/Pam.hpp
++++ b/src/auth/Pam.hpp
+@@ -20,11 +20,20 @@ class CPam : public IAuthImplementation {
+         std::mutex              inputMutex;
+         std::condition_variable inputSubmittedCondition;
+ 
+-        bool                    waitingForPamAuth  = false;
+-        bool                    inputRequested     = false;
+-        bool                    failTextFromPam    = false;
+-        std::atomic_bool        terminateRequested = false;
+-        std::function<void()>   waitForInput       = []() {};
++        bool                    waitingForPamAuth = false;
++        bool                    inputRequested    = false;
++        bool                    failTextFromPam   = false;
++        // Don't call pam_authenticate until the user submits something.
++        // Used when another auth method can unlock in parallel, so that unlocking via that
++        // method never aborts a live PAM conversation (which pam_unix counts as a failure).
++        bool                  deferStart         = false;
++        bool                  inputPreSubmitted  = false;
++        std::string           preSubmittedPrompt = ""; // prompt that was shown when the pre-submitted input was collected
++        std::string           firstPrompt        = ""; // first prompt of the most recent transaction
++        bool                  firstPromptSeen    = false;
++
++        std::atomic_bool      terminateRequested = false;
++        std::function<void()> waitForInput       = []() {};
+     };
+ 
+     CPam();

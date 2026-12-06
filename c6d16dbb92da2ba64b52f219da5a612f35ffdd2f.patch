@@ -1,0 +1,90 @@
+From c6d16dbb92da2ba64b52f219da5a612f35ffdd2f Mon Sep 17 00:00:00 2001
+From: fazzi <18248986+fxzzi@users.noreply.github.com>
+Date: Sun, 15 Nov 2026 17:19:28 +0000
+Subject: [PATCH] flake.lock: Update (#1101)
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Flake lock file updates:
+
+• Updated input 'hyprgraphics':
+    'github:hyprwm/hyprgraphics/7c895c44e3ca6d28ed68ddd80ec02b02b925e7fc?narHash=sha256-k58p4wbzIXWyRWrW84pP8tD%2BiaZSSYiiM%2Bfr0Auk4oU%3D' (2026-08-11)
+  → 'github:hyprwm/hyprgraphics/8f88d03db50c794e75a5878c3ce95819466156fe?narHash=sha256-RWasGjsQzCTTES8aw1xjZhRxQ7ezvK7w0Coh0s9ON4U%3D' (2026-11-13)
+• Updated input 'hyprlang':
+    'github:hyprwm/hyprlang/9508458be316a0d70d37ebed1ab725ccd10411ff?narHash=sha256-339AkTlpMYSIvFuG0rnR%2B8Yg4/AZKeJalshJavlnKfg%3D' (2026-08-11)
+  → 'github:hyprwm/hyprlang/b2aaa231b68616025d61576592f2fb98490a2021?narHash=sha256-iVvM6kj6UM42OZowzr6ludmersAZjO%2BgXWm4JvUzaOY%3D' (2026-11-10)
+• Updated input 'hyprutils':
+    'github:hyprwm/hyprutils/c157fe1e3092b980cc69315a6631f89aff09dcce?narHash=sha256-W1hxvumEM57yV%2BQwsZ4QdAHEqOkr7e4S8VAkLX60qDE%3D' (2026-08-11)
+  → 'github:hyprwm/hyprutils/ab978a33215426ae97ff4a9d7313ca01d0abba46?narHash=sha256-SsmVt5k/q11HLEcgPyEW8pnny0CeBQMoOwuMoPMezYA%3D' (2026-11-10)
+• Updated input 'nixpkgs':
+    'github:NixOS/nixpkgs/279b4a8275f032c566576b3f181fa0f27197f588?narHash=sha256-8S3Kcxs7D4UtxJxSJZz0m14CGhuW0MxfrIwJxeGWGnQ%3D' (2026-08-09)
+  → 'github:NixOS/nixpkgs/d4f25a3e562008648d45bcf2d70bcc7422cad84e?narHash=sha256-x9sADJvoVG0L6RejZB%2B/BB4YiGZFBZrfTlhF4uBq1tQ%3D' (2026-11-11)
+---
+ flake.lock | 24 ++++++++++++------------
+ 1 file changed, 12 insertions(+), 12 deletions(-)
+
+diff --git a/flake.lock b/flake.lock
+index 43824d9e..ff770b43 100644
+--- a/flake.lock
++++ b/flake.lock
+@@ -13,11 +13,11 @@
+         ]
+       },
+       "locked": {
+-        "lastModified": 1786464367,
+-        "narHash": "sha256-k58p4wbzIXWyRWrW84pP8tD+iaZSSYiiM+fr0Auk4oU=",
++        "lastModified": 1794596089,
++        "narHash": "sha256-RWasGjsQzCTTES8aw1xjZhRxQ7ezvK7w0Coh0s9ON4U=",
+         "owner": "hyprwm",
+         "repo": "hyprgraphics",
+-        "rev": "7c895c44e3ca6d28ed68ddd80ec02b02b925e7fc",
++        "rev": "8f88d03db50c794e75a5878c3ce95819466156fe",
+         "type": "github"
+       },
+       "original": {
+@@ -39,11 +39,11 @@
+         ]
+       },
+       "locked": {
+-        "lastModified": 1786464129,
+-        "narHash": "sha256-339AkTlpMYSIvFuG0rnR+8Yg4/AZKeJalshJavlnKfg=",
++        "lastModified": 1794326859,
++        "narHash": "sha256-iVvM6kj6UM42OZowzr6ludmersAZjO+gXWm4JvUzaOY=",
+         "owner": "hyprwm",
+         "repo": "hyprlang",
+-        "rev": "9508458be316a0d70d37ebed1ab725ccd10411ff",
++        "rev": "b2aaa231b68616025d61576592f2fb98490a2021",
+         "type": "github"
+       },
+       "original": {
+@@ -62,11 +62,11 @@
+         ]
+       },
+       "locked": {
+-        "lastModified": 1786464080,
+-        "narHash": "sha256-W1hxvumEM57yV+QwsZ4QdAHEqOkr7e4S8VAkLX60qDE=",
++        "lastModified": 1794325570,
++        "narHash": "sha256-SsmVt5k/q11HLEcgPyEW8pnny0CeBQMoOwuMoPMezYA=",
+         "owner": "hyprwm",
+         "repo": "hyprutils",
+-        "rev": "c157fe1e3092b980cc69315a6631f89aff09dcce",
++        "rev": "ab978a33215426ae97ff4a9d7313ca01d0abba46",
+         "type": "github"
+       },
+       "original": {
+@@ -100,11 +100,11 @@
+     },
+     "nixpkgs": {
+       "locked": {
+-        "lastModified": 1786247143,
+-        "narHash": "sha256-8S3Kcxs7D4UtxJxSJZz0m14CGhuW0MxfrIwJxeGWGnQ=",
++        "lastModified": 1794386569,
++        "narHash": "sha256-x9sADJvoVG0L6RejZB+/BB4YiGZFBZrfTlhF4uBq1tQ=",
+         "owner": "NixOS",
+         "repo": "nixpkgs",
+-        "rev": "279b4a8275f032c566576b3f181fa0f27197f588",
++        "rev": "d4f25a3e562008648d45bcf2d70bcc7422cad84e",
+         "type": "github"
+       },
+       "original": {
