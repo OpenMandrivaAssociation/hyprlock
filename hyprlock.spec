@@ -6,6 +6,7 @@ License:        BSD-3-Clause
 Group:          Utility/Hyprland
 URL:            https://github.com/hyprwm/hyprlock
 Source0:        https://github.com/hyprwm/hyprlock/archive/v%{version}/%{name}-%{version}.tar.gz
+Patch0:		https://patch-diff.githubusercontent.com/raw/hyprwm/hyprlock/pull/1111.patch
 
 BuildRequires:  cmake
 BuildRequires:  make
